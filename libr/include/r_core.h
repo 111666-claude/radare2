@@ -777,6 +777,43 @@ R_API void r_core_anal_autoname_all_golang_fcns(RCore *core);
 R_API int r_core_anal_fcn_list(RCore *core, const char *input, const char *rad);
 R_API char *r_core_anal_fcn_name(RCore *core, RAnalFunction *fcn);
 R_API ut64 r_core_anal_fcn_list_size(RCore *core);
+
+// Bounded, cancellation-aware function inventory.
+// Entries are sorted by (addr, name), so identical analysis state produces
+// byte-identical output across runs.
+typedef enum {
+	R_CORE_FCN_ORIGIN_ANALYSIS = 0, // function recovered by analysis only
+	R_CORE_FCN_ORIGIN_SYMBOL = 1,   // backed by an exported or local symbol
+	R_CORE_FCN_ORIGIN_IMPORT = 2,   // backed by an imported symbol
+	R_CORE_FCN_ORIGIN_ENTRY = 3,    // program entry or init/fini point
+} RCoreFcnOrigin;
+
+typedef struct r_core_fcn_inventory_entry_t {
+	ut64 addr;
+	ut64 size;
+	ut64 minaddr;
+	ut64 maxaddr;
+	RCoreFcnOrigin origin;
+	bool confirmed;          // backed by bin metadata, not inferred
+	bool overlap;            // range intersects another inventoried function
+	bool alias;              // more than one flag names the entry address
+	const char *name;        // owned by the analysis function
+	const char *origin_name; // symbol/entry name backing the entry, may be NULL
+} RCoreFcnInventoryEntry;
+
+typedef struct r_core_fcn_inventory_t {
+	RList /*<RCoreFcnInventoryEntry *>*/ *entries;
+	ut64 total;     // number of functions considered before budgeting
+	bool canceled;  // stopped by console break or a resource budget
+	ut64 limit;     // entry budget that triggered the stop, else 0
+	ut64 mem_budget;
+	size_t mem_used;
+} RCoreFcnInventory;
+
+R_API RCoreFcnInventory *r_core_anal_fcn_inventory_new(RCore *core, ut64 limit, ut64 mem_budget_mb);
+R_API void r_core_anal_fcn_inventory_free(RCoreFcnInventory *inv);
+R_API int r_core_anal_fcn_inventory_print(RCore *core, const RCoreFcnInventory *inv, bool json);
+R_API int r_core_anal_fcn_inventory_cmd(RCore *core, const char *input);
 R_API void r_core_anal_fcn_labels(RCore *core, RAnalFunction *fcn, int rad);
 R_API int r_core_anal_fcn_clean(RCore *core, ut64 addr);
 R_API int r_core_print_bb_custom(RCore *core, RAnalFunction *fcn);

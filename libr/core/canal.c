@@ -2863,6 +2863,263 @@ repeat:
 	}
 }
 
+// Bounded, cancellation-aware function inventory (afI)
+
+static int inventory_cmp(const void *_a, const void *_b) {
+	const RCoreFcnInventoryEntry *a = _a;
+	const RCoreFcnInventoryEntry *b = _b;
+	if (a->addr != b->addr) {
+		return a->addr < b->addr ? -1 : 1;
+	}
+	return strcmp (r_str_get (a->name), r_str_get (b->name));
+}
+
+static bool entry_addr_in_bin_entries(RCore *core, ut64 addr) {
+	const RList *entries = r_bin_get_entries (core->bin);
+	if (!entries) {
+		return false;
+	}
+	RListIter *iter;
+	RBinAddr *entry;
+	r_list_foreach (entries, iter, entry) {
+		if (entry->vaddr == addr) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// Bin metadata (symbol, import, entrypoint) means confirmed; analysis-inferred
+// functions stay unconfirmed so a partial run cannot present guesses as facts.
+static RCoreFcnOrigin inventory_origin(RCore *core, RAnalFunction *fcn, bool *confirmed, const char **origin_name) {
+	*confirmed = false;
+	*origin_name = NULL;
+	RBinSymbol *sym = r_bin_get_symbol_at (core->bin, fcn->addr);
+	if (sym) {
+		*confirmed = true;
+		*origin_name = r_bin_name_tostring (sym->name);
+		if (sym->is_imported || fcn->type == R_ANAL_FCN_TYPE_IMP) {
+			return R_CORE_FCN_ORIGIN_IMPORT;
+		}
+		return R_CORE_FCN_ORIGIN_SYMBOL;
+	}
+	if (entry_addr_in_bin_entries (core, fcn->addr)) {
+		*confirmed = true;
+		return R_CORE_FCN_ORIGIN_ENTRY;
+	}
+	return R_CORE_FCN_ORIGIN_ANALYSIS;
+}
+
+static const char *inventory_origin_tostring(RCoreFcnOrigin origin) {
+	switch (origin) {
+	case R_CORE_FCN_ORIGIN_SYMBOL: return "symbol";
+	case R_CORE_FCN_ORIGIN_IMPORT: return "import";
+	case R_CORE_FCN_ORIGIN_ENTRY: return "entry";
+	default: return "analysis";
+	}
+}
+
+static bool entry_has_alias(RCore *core, ut64 addr) {
+	const RVecFlagItemPtr *flags = r_flag_get_vec (core->flags, addr);
+	return r_flag_item_vec_length (flags) > 1;
+}
+
+static void inventory_entry_free(void *p) {
+	free (p);
+}
+
+R_API RCoreFcnInventory *r_core_anal_fcn_inventory_new(RCore *core, ut64 limit, ut64 mem_budget_mb) {
+	R_RETURN_VAL_IF_FAIL (core && core->anal, NULL);
+	RCoreFcnInventory *inv = R_NEW0 (RCoreFcnInventory);
+	if (!inv) {
+		return NULL;
+	}
+	inv->entries = r_list_newf (inventory_entry_free);
+	if (!inv->entries) {
+		free (inv);
+		return NULL;
+	}
+	inv->limit = limit;
+	inv->mem_budget = mem_budget_mb;
+	const size_t mem_cap = mem_budget_mb ? mem_budget_mb * (size_t)1024 * 1024 : SIZE_MAX;
+	// Upper-bound estimate of the storage each accepted entry consumes; the
+	// budget only bounds inventory allocations, never the analyzed binary.
+	const size_t entry_cost = sizeof (RCoreFcnInventoryEntry) + sizeof (RListIter);
+	size_t mem_used = sizeof (RCoreFcnInventory) + sizeof (RList);
+	inv->total = r_list_length (core->anal->fcns);
+	r_cons_break_push (core->cons, NULL, NULL);
+	RListIter *iter;
+	RAnalFunction *fcn;
+	r_list_foreach (core->anal->fcns, iter, fcn) {
+		if (r_cons_is_breaked (core->cons)) {
+			inv->canceled = true;
+			break;
+		}
+		if (limit && r_list_length (inv->entries) >= limit) {
+			inv->canceled = true;
+			break;
+		}
+		if (mem_used + entry_cost > mem_cap) {
+			inv->canceled = true;
+			break;
+		}
+		bool confirmed;
+		const char *origin_name;
+		RCoreFcnOrigin origin = inventory_origin (core, fcn, &confirmed, &origin_name);
+		RCoreFcnInventoryEntry *entry = R_NEW0 (RCoreFcnInventoryEntry);
+		if (!entry) {
+			inv->canceled = true;
+			break;
+		}
+		entry->addr = fcn->addr;
+		entry->size = r_anal_function_linear_size (fcn);
+		entry->minaddr = r_anal_function_min_addr (fcn);
+		entry->maxaddr = r_anal_function_max_addr (fcn);
+		if (entry->minaddr == UT64_MAX || entry->maxaddr == UT64_MAX || entry->maxaddr < entry->minaddr) {
+			// no basic blocks means no range, report the entry point instead
+			entry->minaddr = entry->maxaddr = fcn->addr;
+		}
+		entry->origin = origin;
+		entry->confirmed = confirmed;
+		entry->alias = entry_has_alias (core, fcn->addr);
+		entry->name = r_str_get (fcn->name);
+		entry->origin_name = origin_name;
+		mem_used += entry_cost;
+		r_list_append (inv->entries, entry);
+	}
+	inv->mem_used = mem_used;
+	r_cons_break_pop (core->cons);
+	r_list_sort (inv->entries, inventory_cmp);
+
+	// Mark every entry whose [minaddr,maxaddr) range intersects another one,
+	// including aliases that share an entry address.
+	RListIter *it1, *it2;
+	RCoreFcnInventoryEntry *e1, *e2;
+	r_list_foreach (inv->entries, it1, e1) {
+		RInterval a = {e1->minaddr, e1->maxaddr - e1->minaddr};
+		r_list_foreach (inv->entries, it2, e2) {
+			if (e1 == e2) {
+				continue;
+			}
+			RInterval b = {e2->minaddr, e2->maxaddr - e2->minaddr};
+			if (r_itv_overlap (a, b)) {
+				e1->overlap = true;
+				break;
+			}
+		}
+	}
+	return inv;
+}
+
+R_API void r_core_anal_fcn_inventory_free(RCoreFcnInventory *inv) {
+	if (!inv) {
+		return;
+	}
+	r_list_free (inv->entries);
+	free (inv);
+}
+
+R_API int r_core_anal_fcn_inventory_print(RCore *core, const RCoreFcnInventory *inv, bool json) {
+	R_RETURN_VAL_IF_FAIL (core && inv, -1);
+	RCons *cons = core->cons;
+	if (json) {
+		PJ *pj = r_core_pj_new (core);
+		if (!pj) {
+			return -1;
+		}
+		pj_o (pj);
+		pj_kn (pj, "total", inv->total);
+		pj_kn (pj, "listed", r_list_length (inv->entries));
+		pj_ki (pj, "canceled", inv->canceled);
+		pj_kn (pj, "limit", inv->limit);
+		pj_kn (pj, "mem_budget_mb", inv->mem_budget);
+		pj_kn (pj, "mem_used", inv->mem_used);
+		pj_ka (pj, "entries");
+		RListIter *iter;
+		RCoreFcnInventoryEntry *entry;
+		r_list_foreach (inv->entries, iter, entry) {
+			pj_o (pj);
+			pj_kn (pj, "addr", entry->addr);
+			pj_kn (pj, "size", entry->size);
+			pj_kn (pj, "minaddr", entry->minaddr);
+			pj_kn (pj, "maxaddr", entry->maxaddr);
+			pj_ks (pj, "name", r_str_get (entry->name));
+			pj_ks (pj, "origin", inventory_origin_tostring (entry->origin));
+			pj_ki (pj, "confirmed", entry->confirmed);
+			pj_ki (pj, "overlap", entry->overlap);
+			pj_ki (pj, "alias", entry->alias);
+			if (entry->origin_name) {
+				pj_ks (pj, "origin_name", entry->origin_name);
+			}
+			pj_end (pj);
+		}
+		pj_end (pj);
+		pj_end (pj);
+		r_cons_println (cons, pj_string (pj));
+		pj_free (pj);
+		return 0;
+	}
+	r_cons_printf (cons, "total: %"PFMT64u" listed: %d%s\n",
+		inv->total, r_list_length (inv->entries),
+		inv->canceled ? " (partial: interrupted before completion)" : " (complete)");
+	RListIter *iter;
+	RCoreFcnInventoryEntry *entry;
+	r_list_foreach (inv->entries, iter, entry) {
+		r_cons_printf (cons, "0x%08"PFMT64x" %6"PFMT64u" %-8s %-9s %s%s%s\n",
+			entry->addr, entry->size,
+			inventory_origin_tostring (entry->origin),
+			entry->confirmed ? "confirmed" : "inferred",
+			r_str_get (entry->name),
+			entry->overlap ? " [overlap]" : "",
+			entry->alias ? " [alias]" : "");
+	}
+	return 0;
+}
+
+R_API int r_core_anal_fcn_inventory_cmd(RCore *core, const char *input) {
+	ut64 limit = r_config_get_i (core->config, "anal.inv.limit");
+	ut64 mem_mb = r_config_get_i (core->config, "anal.inv.membudget");
+	bool json = false;
+	if (input) {
+		while (*input == ' ') {
+			input++;
+		}
+		if (*input == 'j') {
+			json = true;
+			input++;
+			while (*input == ' ') {
+				input++;
+			}
+		}
+		if (*input) {
+			// afI [j] [limit] [membudget-mb], 0 keeps the configured value
+			int argc = 0;
+			char **argv = r_str_argv (input, &argc);
+			if (argc > 0) {
+				limit = r_num_math (core->num, argv[0]);
+			}
+			if (argc > 1) {
+				mem_mb = r_num_math (core->num, argv[1]);
+			}
+			r_str_argv_free (argv);
+		}
+	}
+	// negative settings would wrap into huge unsigned budgets; treat as unset
+	if (limit > UT64_MAX / 2) {
+		limit = 0;
+	}
+	if (mem_mb > UT64_MAX / 2) {
+		mem_mb = 0;
+	}
+	RCoreFcnInventory *inv = r_core_anal_fcn_inventory_new (core, limit, mem_mb);
+	if (!inv) {
+		return -1;
+	}
+	int res = r_core_anal_fcn_inventory_print (core, inv, json);
+	r_core_anal_fcn_inventory_free (inv);
+	return res;
+}
+
 static void fcn_list_bbs(RCore *core, RAnalFunction *fcn) {
 	RAnalBlock *bbi;
 	RAnalBlock **iter;

@@ -4156,6 +4156,8 @@ R_API int r_core_config_init(RCore *core) {
 	SETDESC (n, "specify search boundaries for analysis");
 	SETOPTIONS (n, "range", "block", "bin.segment", "bin.segments", "bin.segments.x", "bin.segments.r", "bin.section", "bin.sections", "bin.sections.rwx", "bin.sections.r", "bin.sections.rw", "bin.sections.rx", "bin.sections.wx", "bin.sections.x", "bin.ormaps.x", "io.map", "io.maps", "io.maps.rwx", "io.maps.r", "io.maps.rw", "io.maps.rx", "io.maps.wx", "io.maps.x", "dbg.stack", "dbg.heap", "dbg.map", "dbg.maps", "dbg.maps.rwx", "dbg.maps.r", "dbg.maps.rw", "dbg.maps.rx", "dbg.maps.wx", "dbg.maps.x", "anal.fcn", "anal.bb", NULL);
 	SETI ("anal.timeout", 0, "stop analyzing after N seconds (0 = no timeout)");
+	SETI ("anal.inv.limit", 0, "afI: maximum number of functions in the inventory (0 = unbounded)");
+	SETI ("anal.inv.membudget", 0, "afI: memory budget in MiB for inventory allocations (0 = unbounded)");
 	SETCB ("anal.flagends", "true", &cb_anal_flagends, "end function before a non-entry sym* flag when anal.flagbounds is false");
 	SETCB ("anal.flagbounds", "false", &cb_anal_flagbounds, "end current basic block before any flagged instruction, taking priority over anal.flagends");
 	SETCB ("anal.icods", "true", &cb_anal_icods, "analyze indirect code references");

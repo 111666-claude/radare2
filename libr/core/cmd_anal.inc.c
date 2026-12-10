@@ -590,6 +590,7 @@ static RCoreHelpMessage help_msg_af = {
 	"afe", "", "analyze where the function entrypoints are",
 	"afF", "[1|0|]", "fold/unfold/toggle",
 	"afi", "[?] [addr|fcn.name]", "show function(s) information (verbose afl)",
+	"afI", "[j] [limit] [membudget-mb]", "bounded function inventory with origin and coverage",
 	"afl", "[?] [ls*] [fcn name]", "list functions (addr, size, bbs, name) (see afll)",
 	"afm", " name", "merge two functions",
 	"afM", " name", "print functions map",
@@ -791,6 +792,16 @@ static RCoreHelpMessage help_msg_afis = {
 	"afisf", "", "enumerate unique opcode families in function",
 	"afiso", "", "enumerate unique opcode types in function",
 	"afist", " [query]", "list in table format",
+	NULL
+};
+
+static RCoreHelpMessage help_msg_afI = {
+	"Usage:", "afI", "[j] [limit] [membudget-mb] # bounded function inventory",
+	"afI", "", "list every function with origin and coverage, sorted by address",
+	"afIj", "", "same output in JSON, including partial-run state",
+	"afI", " 100", "stop after 100 functions and mark the report as partial",
+	"afI", " 0 16", "bound inventory allocations to 16 MiB (0 keeps the limit)",
+	"NOTE:", "", "cancel with Ctrl-C; inferred functions stay marked until backed by symbols",
 	NULL
 };
 
@@ -6924,6 +6935,13 @@ static int cmd_af(RCore *core, const char *input) {
 		default:
 			r_core_return_invalid_command (core, "afi", input[2]);
 			break;
+		}
+		break;
+	case 'I': // "afI" bounded function inventory
+		if (input[2] == '?') {
+			r_cons_cmd_help (core->cons, help_msg_afI);
+		} else {
+			r_core_anal_fcn_inventory_cmd (core, input + 2);
 		}
 		break;
 	case 'l': // "afl"

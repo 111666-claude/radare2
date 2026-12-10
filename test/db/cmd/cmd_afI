@@ -1,0 +1,114 @@
+NAME=afI bounded inventory lists functions sorted with origin
+FILE=malloc://4096
+ARGS=-a x86 -b 64
+CMDS=<<EOF
+wx 554889e590c3 @ 0x100
+wx c3 @ 0x200
+af @ 0x100
+af @ 0x200
+afI
+EOF
+EXPECT=<<EOF
+total: 2 listed: 2 (complete)
+0x00000100      6 analysis inferred  fcn.00000100
+0x00000200      1 analysis inferred  fcn.00000200
+EOF
+RUN
+
+NAME=afI limit marks the listed prefix as partial
+FILE=malloc://4096
+ARGS=-a x86 -b 64
+CMDS=<<EOF
+wx 554889e590c3 @ 0x100
+wx c3 @ 0x200
+af @ 0x100
+af @ 0x200
+afI 1
+EOF
+EXPECT=<<EOF
+total: 2 listed: 1 (partial: interrupted before completion)
+0x00000100      6 analysis inferred  fcn.00000100
+EOF
+RUN
+
+NAME=afI marks overlapping functions and aliases
+FILE=malloc://4096
+ARGS=-a x86 -b 64
+CMDS=<<EOF
+wx 554889e590c3 @ 0x100
+af @ 0x100
+af+ 0x101 inner
+f myalias = 0x100
+afI
+EOF
+EXPECT=<<EOF
+total: 2 listed: 2 (complete)
+0x00000100      6 analysis inferred  fcn.00000100 [overlap] [alias]
+0x00000101      0 analysis inferred  inner [overlap]
+EOF
+RUN
+
+NAME=afIj reports stable json including partial-run state
+FILE=malloc://4096
+ARGS=-a x86 -b 64
+CMDS=<<EOF
+wx c3 @ 0x100
+af @ 0x100
+afIj 0 1 ~{canceled}
+afIj 0 1 ~{mem_budget_mb}
+afIj 0 1 ~{entries.0.origin}
+afIj 0 1 ~{entries.0.confirmed}
+afIj 0 1 ~{entries.0.overlap}
+afIj 0 1 ~{entries.0.alias}
+afIj 0 1 ~{entries.0.addr}
+afIj 0 1 ~{entries.0.size}
+EOF
+EXPECT=<<EOF
+0
+1
+analysis
+0
+0
+0
+256
+1
+EOF
+RUN
+
+NAME=afIj partial prefix is flagged and keeps inferred functions unconfirmed
+FILE=malloc://4096
+ARGS=-a x86 -b 64
+CMDS=<<EOF
+wx 554889e590c3 @ 0x100
+wx c3 @ 0x200
+af @ 0x100
+af @ 0x200
+afIj 1 ~{total}
+afIj 1 ~{listed}
+afIj 1 ~{canceled}
+afIj 1 ~{entries.0.confirmed}
+EOF
+EXPECT=<<EOF
+2
+1
+1
+0
+EOF
+RUN
+
+NAME=afI empty image is a complete result
+FILE=malloc://64
+ARGS=-a x86 -b 64
+CMDS=<<EOF
+afI
+afIj ~{total}
+afIj ~{listed}
+afIj ~{canceled}
+EOF
+EXPECT=<<EOF
+total: 0 listed: 0 (complete)
+0
+0
+0
+EOF
+RUN
